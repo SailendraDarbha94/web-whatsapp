@@ -7,6 +7,13 @@ import { signOut } from "firebase/auth";
 import { getFirebaseAuth } from "@/lib/firebase/firebaseConfig";
 import { useToast } from "@/contexts/toast-context";
 import { OperatorGate } from "@/components/admin/session-gate";
+import {
+  EMPTY_TEMPLATE_DRAFT,
+  TemplatePicker,
+  templateChoice,
+  useMessageTemplates,
+  type TemplateDraft,
+} from "@/components/whatsapp/template-picker";
 
 type SendMode = "text" | "template";
 
@@ -24,9 +31,12 @@ function SendPage() {
   const [phone, setPhone] = useState("");
   const [message, setMessage] = useState("");
   const [sendMode, setSendMode] = useState<SendMode>("template");
-  const [templateName, setTemplateName] = useState("");
-  const [templateLanguage, setTemplateLanguage] = useState("en_US");
+  const [templateDraft, setTemplateDraft] = useState<TemplateDraft>(EMPTY_TEMPLATE_DRAFT);
+  const templates = useMessageTemplates();
   const [sending, setSending] = useState(false);
+
+  const template = templateChoice(templates.state, templateDraft);
+  const templateProblem = "problem" in template ? template.problem : undefined;
 
   async function handleSignOut() {
     try {
@@ -47,23 +57,18 @@ function SendPage() {
       toast("You are not signed in.", "error");
       return;
     }
+    if (sendMode === "template" && !("choice" in template)) {
+      toast(template.problem, "error");
+      return;
+    }
 
     setSending(true);
     try {
       const idToken = await user.getIdToken(true);
       const body =
-        sendMode === "text"
-          ? {
-              to: phone,
-              mode: "text" as const,
-              message,
-            }
-          : {
-              to: phone,
-              mode: "template" as const,
-              templateName: templateName.trim(),
-              templateLanguage: templateLanguage.trim() || "en_US",
-            };
+        sendMode === "template" && "choice" in template
+          ? { to: phone, mode: "template" as const, ...template.choice }
+          : { to: phone, mode: "text" as const, message };
 
       const res = await fetch("/api/whatsapp/send", {
         method: "POST",
@@ -89,6 +94,9 @@ function SendPage() {
       toast(data.to ? `Message sent to ${data.to}.` : "Message sent.", "success");
       if (sendMode === "text") {
         setMessage("");
+      } else {
+        // Keep the template, clear what was typed: the next message is for someone else.
+        setTemplateDraft((draft) => ({ ...draft, values: {} }));
       }
     } catch {
       toast("Network error. Try again.", "error");
@@ -197,31 +205,13 @@ function SendPage() {
           </label>
 
           {sendMode === "template" ? (
-            <div className="flex flex-col gap-4">
-              <label className="flex flex-col gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                Template name
-                <input
-                  type="text"
-                  value={templateName}
-                  onChange={(e) => setTemplateName(e.target.value)}
-                  disabled={sending}
-                  required
-                  placeholder="order_update"
-                  className="rounded-xl border border-zinc-300 bg-transparent px-3 py-2.5 text-[15px] font-normal outline-none ring-zinc-400 focus:ring-2 disabled:opacity-60 dark:border-zinc-600"
-                />
-              </label>
-              <label className="flex flex-col gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                Language code
-                <input
-                  type="text"
-                  value={templateLanguage}
-                  onChange={(e) => setTemplateLanguage(e.target.value)}
-                  disabled={sending}
-                  placeholder="en_US"
-                  className="rounded-xl border border-zinc-300 bg-transparent px-3 py-2.5 text-[15px] font-normal outline-none ring-zinc-400 focus:ring-2 disabled:opacity-60 dark:border-zinc-600"
-                />
-              </label>
-            </div>
+            <TemplatePicker
+              state={templates.state}
+              onReload={templates.reload}
+              draft={templateDraft}
+              onChange={setTemplateDraft}
+              disabled={sending}
+            />
           ) : (
             <label className="flex flex-col gap-2 text-sm font-medium text-zinc-900 dark:text-zinc-100">
               Message
@@ -237,9 +227,12 @@ function SendPage() {
             </label>
           )}
 
+          {sendMode === "template" && templateProblem && templates.state.status !== "loading" && (
+            <p className="-mb-3 text-xs text-zinc-500 dark:text-zinc-400">{templateProblem}</p>
+          )}
           <button
             type="submit"
-            disabled={sending}
+            disabled={sending || (sendMode === "template" && templateProblem !== undefined)}
             className="mt-1 flex h-11 items-center justify-center rounded-full bg-foreground px-5 text-sm font-medium text-background transition-opacity disabled:opacity-50"
           >
             {sending ? "Sending…" : "Send message"}

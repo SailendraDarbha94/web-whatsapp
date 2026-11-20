@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { authorizeOperator } from "@/lib/firebase/operator-auth";
 import {
+  findMessageTemplate,
   formatRecipient,
+  messageTemplatesConfigured,
   parseTypedRecipient,
   sendWhatsAppMessage,
   type GraphSuccessResponse,
@@ -13,6 +15,16 @@ import {
   recordOutboundMessage,
   type ReplyTarget,
 } from "@/lib/whatsapp/store";
+import {
+  checkTemplateValues,
+  hasTemplateValues,
+  parseTemplateValues,
+  templateBlocker,
+  templateComponents,
+  templatePlainText,
+  type MessageTemplate,
+  type TemplateValues,
+} from "@/lib/whatsapp/templates";
 
 export const runtime = "nodejs";
 
@@ -25,9 +37,69 @@ type Body = {
   message?: unknown;
   templateName?: unknown;
   templateLanguage?: unknown;
+  /** Values for the template's variables: { header?, body?, buttons? }, each a map of text. */
+  templateValues?: unknown;
 };
 
 type Target = { recipient: WhatsAppRecipient; conversationId?: string };
+
+type PreparedTemplate =
+  | { ok: true; components: Record<string, unknown>[]; text: string }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Turn a template choice into what gets sent and what the thread shows.
+ * With the account's template list available, the values are checked against
+ * the template's own variables and the stored text is the filled-in message.
+ * Without it, a template can only go out by name, with nothing to fill in.
+ */
+async function prepareTemplate(
+  name: string,
+  language: string,
+  values: TemplateValues
+): Promise<PreparedTemplate> {
+  const byNameOnly = { ok: true as const, components: [], text: `[template: ${name}]` };
+  const wantsValues = hasTemplateValues(values);
+
+  if (!messageTemplatesConfigured()) {
+    return wantsValues
+      ? {
+          ok: false,
+          status: 400,
+          error: "Templates with variables need WHATSAPP_BUSINESS_ACCOUNT_ID set on the server.",
+        }
+      : byNameOnly;
+  }
+
+  let template: MessageTemplate | undefined;
+  try {
+    template = await findMessageTemplate(name, language);
+  } catch (e) {
+    console.error("[api/whatsapp/send] template lookup failed:", e);
+    if (!wantsValues) return byNameOnly; // WhatsApp still checks the template itself.
+    const message = e instanceof Error && e.message ? e.message : "Could not load the template from WhatsApp.";
+    return { ok: false, status: 502, error: message };
+  }
+  if (!template) {
+    return wantsValues
+      ? {
+          ok: false,
+          status: 400,
+          error: `No template named "${name}" in language "${language}" on this WhatsApp account.`,
+        }
+      : byNameOnly;
+  }
+
+  const blocker = templateBlocker(template);
+  if (blocker) return { ok: false, status: 400, error: `"${name}" can't be sent. ${blocker}` };
+  const checked = checkTemplateValues(template, values);
+  if (!checked.ok) return { ok: false, status: 400, error: checked.error };
+  return {
+    ok: true,
+    components: templateComponents(template, checked.values),
+    text: templatePlainText(template, checked.values),
+  };
+}
 
 export async function POST(request: Request) {
   const auth = await authorizeOperator(request);
@@ -104,13 +176,29 @@ export async function POST(request: Request) {
         ? json.templateLanguage.trim()
         : "en_US";
 
+    const templateValues = parseTemplateValues(json.templateValues);
+    if (!templateValues) {
+      return NextResponse.json(
+        { error: "Field `templateValues` must hold text values under `header`, `body` or `buttons`." },
+        { status: 400 }
+      );
+    }
+    const prepared = await prepareTemplate(templateName, templateLanguage, templateValues);
+    if (!prepared.ok) {
+      return NextResponse.json({ error: prepared.error }, { status: prepared.status });
+    }
+
     const result = await sendWhatsAppMessage({
       mode: "template",
       recipient: target.recipient,
       templateName,
       templateLanguage,
+      components: prepared.components,
     });
-    await persistOutbound(result, target, "template", `[template: ${templateName}]`, auth.uid);
+    await persistOutbound(result, target, "template", prepared.text, auth.uid, {
+      name: templateName,
+      language: templateLanguage,
+    });
     return NextResponse.json({ ok: true, to: formatRecipient(target.recipient), result });
   } catch (e: unknown) {
     const err = e as Error & { status?: number };
@@ -153,7 +241,8 @@ async function persistOutbound(
   target: Target,
   type: string,
   text: string,
-  sentBy: string
+  sentBy: string,
+  template?: { name: string; language: string }
 ): Promise<void> {
   try {
     const wamid = result?.messages?.[0]?.id;
@@ -164,6 +253,7 @@ async function persistOutbound(
       type,
       text,
       sentBy,
+      template,
     });
   } catch (e) {
     // Never fail the send because the local mirror write failed.

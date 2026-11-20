@@ -1,4 +1,5 @@
 import { isUserId } from "@/lib/whatsapp/ids";
+import { normalizeTemplate, type MessageTemplate } from "@/lib/whatsapp/templates";
 
 /**
  * Who a message goes to: a phone number (digits with country code), or the
@@ -19,6 +20,8 @@ export type SendWhatsAppPayload =
       recipient: WhatsAppRecipient;
       templateName: string;
       templateLanguage: string;
+      /** The template's filled-in variables (see templateComponents). */
+      components?: Record<string, unknown>[];
     };
 
 const INTERNATIONAL_HINT = "Start with + and the country code, for example +44 7700 900123.";
@@ -102,6 +105,7 @@ export async function sendWhatsAppMessage(payload: SendWhatsAppPayload) {
     graphBody.template = {
       name: payload.templateName,
       language: { code: payload.templateLanguage },
+      ...(payload.components?.length ? { components: payload.components } : {}),
     };
   }
 
@@ -133,6 +137,115 @@ export async function sendWhatsAppMessage(payload: SendWhatsAppPayload) {
 
   return data as GraphSuccessResponse;
 }
+
+const TEMPLATES_TIMEOUT_MS = 15_000;
+const TEMPLATES_PAGE_SIZE = 100;
+/** Enough for any account: unverified ones are capped at 250 templates. */
+const TEMPLATES_MAX_PAGES = 20;
+/** How long a fetched template list is reused, so sends don't each ask Meta. */
+const TEMPLATES_CACHE_MS = 60_000;
+
+let templateCache: { key: string; at: number; templates: MessageTemplate[] } | undefined;
+
+/** The WhatsApp Business Account that owns the templates, if it's configured. */
+function readBusinessAccountId(): string | undefined {
+  const id = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim();
+  return id && /^\d{5,32}$/.test(id) ? id : undefined;
+}
+
+/** Whether the template list can be read (WHATSAPP_BUSINESS_ACCOUNT_ID is set). */
+export function messageTemplatesConfigured(): boolean {
+  return readBusinessAccountId() !== undefined;
+}
+
+/**
+ * The account's message templates, in every status, sorted by name. Reads
+ * them from Meta at most once a minute unless `refresh` is set. Throws with
+ * a `status` for the browser when Meta can't be read.
+ */
+export async function listMessageTemplates(options: { refresh?: boolean } = {}): Promise<MessageTemplate[]> {
+  const { version, token } = readWhatsAppConfig();
+  const accountId = readBusinessAccountId();
+  if (!accountId) {
+    throw new Error(
+      "WhatsApp env not loaded: WHATSAPP_BUSINESS_ACCOUNT_ID. Set it to the WhatsApp Business Account ID (not the phone number ID) to list templates."
+    );
+  }
+
+  const key = `${version}/${accountId}`;
+  if (
+    !options.refresh &&
+    templateCache?.key === key &&
+    Date.now() - templateCache.at < TEMPLATES_CACHE_MS
+  ) {
+    return templateCache.templates;
+  }
+
+  const templates: MessageTemplate[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < TEMPLATES_MAX_PAGES; page++) {
+    const query = new URLSearchParams({
+      fields: "name,language,status,category,parameter_format,components",
+      limit: String(TEMPLATES_PAGE_SIZE),
+    });
+    if (after) query.set("after", after);
+    const res = await fetch(
+      `https://graph.facebook.com/${version}/${accountId}/message_templates?${query.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(TEMPLATES_TIMEOUT_MS),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as GraphTemplatesResponse | null;
+    if (!res.ok || !data) {
+      console.error(
+        "[whatsapp/cloud-api] could not list templates:",
+        JSON.stringify({ httpStatus: res.status, error: data?.error ?? null })
+      );
+      const err = new Error(
+        `Could not load templates from WhatsApp. ${formatGraphError(data, res.status)} ` +
+          "Check that WHATSAPP_BUSINESS_ACCOUNT_ID is the WhatsApp Business Account ID and that the token has whatsapp_business_management."
+      ) as Error & { status?: number };
+      err.status = 502;
+      throw err;
+    }
+    for (const item of Array.isArray(data.data) ? data.data : []) {
+      const template = normalizeTemplate(item);
+      if (template) templates.push(template);
+    }
+    // Page with the cursor, never with a URL taken from the response.
+    after = data.paging?.next ? data.paging.cursors?.after : undefined;
+    if (!after) break;
+  }
+
+  templates.sort(
+    (a, b) => a.name.localeCompare(b.name) || a.language.localeCompare(b.language)
+  );
+  templateCache = { key, at: Date.now(), templates };
+  return templates;
+}
+
+/**
+ * One template by exact name and language. A template missing from the
+ * cached list is looked up again, since it may have just been approved.
+ */
+export async function findMessageTemplate(
+  name: string,
+  language: string
+): Promise<MessageTemplate | undefined> {
+  const match = (templates: MessageTemplate[]) =>
+    templates.find((t) => t.name === name && t.language === language);
+  const cached = templateCache;
+  const found = match(await listMessageTemplates());
+  if (found || templateCache !== cached) return found;
+  return match(await listMessageTemplates({ refresh: true }));
+}
+
+type GraphTemplatesResponse = {
+  data?: unknown[];
+  paging?: { cursors?: { after?: string }; next?: string };
+  error?: GraphErrorEntry;
+};
 
 type GraphErrorEntry = {
   message?: string;

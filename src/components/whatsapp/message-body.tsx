@@ -27,6 +27,8 @@ export type ThreadMessage = {
   context?: MessageContext | null;
   referral?: MessageReferral | null;
   errors?: MessageError[] | null;
+  /** Outbound template messages: the template that was sent. */
+  template?: { name?: unknown } | null;
 };
 
 type Props = {
@@ -78,9 +80,18 @@ export function MessageBody({
     : context?.forwarded
       ? "Forwarded"
       : null;
+  const templateName =
+    message.type === "template" && typeof message.template?.name === "string"
+      ? message.template.name
+      : null;
 
   return (
     <div className="space-y-1.5">
+      {templateName && (
+        <p className="break-all text-[11px] uppercase tracking-wide opacity-70">
+          Template · {templateName}
+        </p>
+      )}
       {deleted && (
         <p className="text-[11px] font-medium italic opacity-70">
           🚫 The customer deleted this message

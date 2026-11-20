@@ -19,7 +19,8 @@ A shared **WhatsApp inbox** for one business on the **WhatsApp Cloud API**. Cust
 | Send a template or message | `src/app/admin/dashboard/page.tsx` |
 | Inbox | `src/app/admin/dashboard/inbox/page.tsx` |
 | Webhook (Meta → app) | `src/app/api/whatsapp/webhook/route.ts` |
-| Send, mark-read, media APIs | `src/app/api/whatsapp/{send,mark-read,media}/route.ts` |
+| Send, mark-read, media, templates APIs | `src/app/api/whatsapp/{send,mark-read,media,templates}/route.ts` |
+| Template picker and variables | `src/components/whatsapp/template-picker.tsx`, `src/lib/whatsapp/templates.ts` |
 | Operator check (server) | `src/lib/firebase/operator-auth.ts` |
 | Operator check (browser) | `src/lib/firebase/use-operator-session.ts`, `src/components/admin/session-gate.tsx` |
 | Webhook parsing / storage | `src/lib/whatsapp/webhook.ts`, `src/lib/whatsapp/store.ts` |
@@ -46,6 +47,7 @@ Copy `.env.example` to `.env.local` and fill it in; on a host, set the same keys
 |----------|----------|---------------------|
 | `WHATSAPP_ACCESS_TOKEN` | yes | Business settings → System users → generate token (`whatsapp_business_messaging`, `whatsapp_business_management`), with the app and the number's WhatsApp accounts assigned. Temporary tokens from API Setup expire within a day. |
 | `WHATSAPP_PHONE_NUMBER_ID` | yes | App Dashboard → WhatsApp → API Setup (the **Phone number ID**, not the number) |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID` | for templates with variables | App Dashboard → WhatsApp → API Setup (the **WhatsApp Business Account ID**). Lets operators pick a template from a list and fill in its variables; without it, templates can only be sent by typing their name. |
 | `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | yes | Any long random string (`openssl rand -hex 24`); enter the same value in Meta |
 | `WHATSAPP_APP_SECRET` | yes | App Dashboard → App settings → Basic → App secret |
 | `WHATSAPP_API_VERSION` | no | Graph API version, default `v25.0` |
@@ -96,10 +98,11 @@ How the webhook behaves:
 
 ## How sending works
 
-1. The browser gets the operator's Firebase **ID token** and calls `POST /api/whatsapp/send` with `Authorization: Bearer <idToken>` and JSON: either `conversationId` (a reply from the inbox; the server sends to the customer's current number or user id) or `to` (the Send page: a number in international format, `+…` or `00…`, or a WhatsApp user id), plus `mode` (`text` or `template`) and `message` or `templateName` + `templateLanguage`.
+1. The browser gets the operator's Firebase **ID token** and calls `POST /api/whatsapp/send` with `Authorization: Bearer <idToken>` and JSON: either `conversationId` (a reply from the inbox; the server sends to the customer's current number or user id) or `to` (the Send page: a number in international format, `+…` or `00…`, or a WhatsApp user id), plus `mode` (`text` or `template`) and `message`, or `templateName` + `templateLanguage` + `templateValues` (the template's variables: `{ header?, body?, buttons? }`, each a map of text).
 2. The route checks the token and the operator claim, then calls `https://graph.facebook.com/{version}/{phoneNumberId}/messages`. Numbers go to Meta as `+<country code><number>`, as Meta recommends. Typed numbers without `+` or `00` are refused rather than guessed: `(479) 555-0123` would otherwise be read as a Norwegian number.
-3. Free-form text only works within 24 hours of the customer's last message. Once that window closes, the inbox offers a template form instead (exact template name and language code). Templates are sent by name and language only, so templates with variables or media headers aren't supported yet.
-4. The sent message is stored in the customer's conversation, with the sending operator's uid, and delivery statuses update it.
+3. Free-form text only works within 24 hours of the customer's last message. Once that window closes, the inbox offers a template form instead.
+4. Templates: with `WHATSAPP_BUSINESS_ACCOUNT_ID` set, the Send page and the inbox list the account's templates (`GET /api/whatsapp/templates`, cached for a minute). The operator picks an approved one, fills in its variables (named like `{{first_name}}` or numbered like `{{1}}`, in the header, body or a button link) and sees the message as the customer will. The server checks the values against the template before sending. Not supported yet: templates with an image, video, document or location header, one-time-code templates, carousels, and coupon, flow or catalog buttons; the list says so for each.
+5. The sent message is stored in the customer's conversation, with the sending operator's uid, and delivery statuses update it. A template is stored as its filled-in text, so the thread shows what the customer received.
 
 Customers are matched by their WhatsApp user id (BSUID) first and by number second. When a customer changes their number, WhatsApp's notice moves their thread to the new number; if they had already written from it, the old thread points to the new one and refuses replies. If a different WhatsApp account starts writing from a customer's number (the number was reassigned), it gets its own thread, and the earlier customer's thread stops sending to that number.
 

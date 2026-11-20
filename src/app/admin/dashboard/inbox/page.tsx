@@ -16,6 +16,14 @@ import {
 import { useToast } from "@/contexts/toast-context";
 import { OperatorGate } from "@/components/admin/session-gate";
 import { MessageBody, type ThreadMessage } from "@/components/whatsapp/message-body";
+import {
+  EMPTY_TEMPLATE_DRAFT,
+  TemplatePicker,
+  templateChoice,
+  useMessageTemplates,
+  type TemplateChoice,
+  type TemplateDraft,
+} from "@/components/whatsapp/template-picker";
 import { customerDetail, customerLabel } from "@/lib/whatsapp/ids";
 import { isMediaContent, type EditContent } from "@/lib/whatsapp/message-content";
 
@@ -38,9 +46,7 @@ type Conversation = {
   numberReassignedAt?: Timestamp;
 };
 
-type SendBody =
-  | { mode: "text"; message: string }
-  | { mode: "template"; templateName: string; templateLanguage: string };
+type SendBody = { mode: "text"; message: string } | ({ mode: "template" } & TemplateChoice);
 
 type Message = ThreadMessage & {
   status?: string;
@@ -123,8 +129,7 @@ function Inbox() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [reply, setReply] = useState("");
-  const [templateName, setTemplateName] = useState("");
-  const [templateLanguage, setTemplateLanguage] = useState("en_US");
+  const [templateDraft, setTemplateDraft] = useState<TemplateDraft>(EMPTY_TEMPLATE_DRAFT);
   const [sending, setSending] = useState(false);
   const [nowMs, setNowMs] = useState(0);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -251,9 +256,16 @@ function Inbox() {
     return expires != null && expires > nowMs;
   }, [selected, nowMs]);
 
+  // Templates are only needed once a thread's reply window has closed.
+  const needsTemplate = selected !== null && !windowOpen && typeof selected.continuedIn !== "string";
+  const templates = useMessageTemplates(needsTemplate);
+  const template = templateChoice(templates.state, templateDraft);
+
   async function selectConversation(conversationId: string) {
     setMessages([]);
     setSelectedId(conversationId);
+    // What was typed into a template was for the previous customer.
+    setTemplateDraft((draft) => ({ ...draft, values: {} }));
     const conv = conversations.find((c) => c.id === conversationId);
     if (conv && (conv.unreadCount ?? 0) > 0) {
       try {
@@ -318,13 +330,11 @@ function Inbox() {
 
   async function handleTemplate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!templateName.trim()) return;
-    const sent = await sendToSelected({
-      mode: "template",
-      templateName: templateName.trim(),
-      templateLanguage: templateLanguage.trim() || "en_US",
-    });
-    if (sent) toast("Template sent.", "success");
+    if (!("choice" in template)) return;
+    if (await sendToSelected({ mode: "template", ...template.choice })) {
+      toast("Template sent.", "success");
+      setTemplateDraft((draft) => ({ ...draft, values: {} }));
+    }
   }
 
   return (
@@ -561,30 +571,25 @@ function Inbox() {
                 >
                   <p className="text-xs text-amber-600 dark:text-amber-400">
                     The 24-hour reply window is closed, so WhatsApp only accepts an
-                    approved template. Enter its exact name and language code.
+                    approved template.
                   </p>
-                  <div className="flex flex-wrap items-end gap-2">
-                    <input
-                      type="text"
-                      value={templateName}
-                      onChange={(e) => setTemplateName(e.target.value)}
-                      placeholder="template_name"
-                      aria-label="Template name"
+                  <div className="max-h-72 overflow-y-auto pr-1">
+                    <TemplatePicker
+                      state={templates.state}
+                      onReload={templates.reload}
+                      draft={templateDraft}
+                      onChange={setTemplateDraft}
                       disabled={sending}
-                      className="min-w-0 flex-1 rounded-2xl border border-zinc-300 bg-transparent px-3 py-2 text-sm outline-none ring-zinc-400 placeholder:text-zinc-400 focus:ring-2 disabled:opacity-60 dark:border-zinc-600"
+                      compact
                     />
-                    <input
-                      type="text"
-                      value={templateLanguage}
-                      onChange={(e) => setTemplateLanguage(e.target.value)}
-                      placeholder="en_US"
-                      aria-label="Template language code"
-                      disabled={sending}
-                      className="w-24 rounded-2xl border border-zinc-300 bg-transparent px-3 py-2 text-sm outline-none ring-zinc-400 placeholder:text-zinc-400 focus:ring-2 disabled:opacity-60 dark:border-zinc-600"
-                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-3">
+                    {"problem" in template && templates.state.status !== "loading" && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400">{template.problem}</p>
+                    )}
                     <button
                       type="submit"
-                      disabled={sending || !templateName.trim()}
+                      disabled={sending || !("choice" in template)}
                       className="flex h-10 shrink-0 items-center justify-center rounded-full bg-foreground px-4 text-sm font-medium text-background transition-opacity disabled:opacity-50"
                     >
                       {sending ? "…" : "Send template"}

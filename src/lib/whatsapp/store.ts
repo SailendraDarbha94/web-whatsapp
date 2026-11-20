@@ -681,11 +681,14 @@ export async function recordOutboundMessage(params: {
   /** For a message to a number: the BSUID Meta returned for it, if any. */
   userIdHint?: string;
   type: string;
+  /** What the customer sees; for a template, its text with the variables filled in. */
   text?: string;
   /** Firebase uid of the operator who sent it. */
   sentBy?: string;
+  /** For a template message: which template it was. */
+  template?: { name: string; language: string };
 }): Promise<void> {
-  const { wamid, conversationId, exact, type, text, sentBy } = params;
+  const { wamid, conversationId, exact, type, text, sentBy, template } = params;
   if (!wamid || !isValidDocumentId(wamid) || !isConversationId(conversationId)) return;
   const userIdHint = validUserId(params.userIdHint);
 
@@ -707,6 +710,7 @@ export async function recordOutboundMessage(params: {
       text: text ?? null,
       to: conversationId,
       ...(sentBy ? { sentBy } : {}),
+      ...(template ? { template: { name: template.name, language: template.language } } : {}),
       status: "sent",
       timestamp: now,
       createdAt: FieldValue.serverTimestamp(),
