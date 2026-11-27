@@ -15,6 +15,7 @@ A shared **WhatsApp inbox** for one business on the **WhatsApp Cloud API**. Cust
 | Area | Path |
 |------|------|
 | Public home page | `src/app/page.tsx` |
+| Product name and description | `src/lib/site.ts` |
 | Operator login | `src/app/admin/login/page.tsx` |
 | Send a template or message | `src/app/admin/dashboard/page.tsx` |
 | Inbox | `src/app/admin/dashboard/inbox/page.tsx` |
